@@ -6,10 +6,12 @@
 #include "gitpanel.h"
 #include "mainwindow.h"
 #include "projectsearch.h"
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QPrintDialog>
 #include <QPrintPreviewDialog>
 #include <QPrinter>
+#include <QRegularExpression>
 #include <QtConcurrent>
 #include <QtWidgets>
 
@@ -156,6 +158,27 @@ void MainWindow::buildFormatBar() {
                     "mdHeading3", "mdBullets", "mdNumbers", "mdTasks", "mdQuote", "mdLink", "mdCodeBlock"})
         markdownBar->addAction(findChild<QAction *>(id));
 }
+namespace {
+constexpr int kRegexBudgetMs = 250;
+
+QTextCursor findWithBudget(QTextDocument *document, const QRegularExpression &expression, QTextCursor start,
+                           QTextDocument::FindFlags flags, int budgetMs, bool *timedOut) {
+    if (timedOut)
+        *timedOut = false;
+    if (!expression.isValid())
+        return {};
+    QElapsedTimer timer;
+    timer.start();
+    auto hit = document->find(expression, start, flags);
+    if (timer.elapsed() > budgetMs) {
+        if (timedOut)
+            *timedOut = true;
+        return {};
+    }
+    return hit;
+}
+} // namespace
+
 void MainWindow::findNext(bool backwards) {
     auto v = current();
     if (!v || findText->text().isEmpty())
@@ -167,25 +190,26 @@ void MainWindow::findNext(bool backwards) {
         flags |= QTextDocument::FindWholeWords;
     if (backwards)
         flags |= QTextDocument::FindBackward;
+    bool timedOut = false;
     auto search = [&](QTextCursor start) {
         if (regex->isChecked()) {
             QRegularExpression exp(findText->text(), matchCase->isChecked()
                                                          ? QRegularExpression::NoPatternOption
                                                          : QRegularExpression::CaseInsensitiveOption);
-            if (!exp.isValid())
-                return QTextCursor();
-            return v->model->text()->find(exp, start, flags);
+            return findWithBudget(v->model->text(), exp, start, flags, kRegexBudgetMs, &timedOut);
         }
         return v->model->text()->find(findText->text(), start, flags);
     };
     auto hit = search(v->cursor());
-    if (hit.isNull()) {
+    if (hit.isNull() && !timedOut) {
         QTextCursor start(v->model->text());
         if (backwards)
             start.movePosition(QTextCursor::End);
         hit = search(start);
     }
-    if (hit.isNull())
+    if (timedOut)
+        statusBar()->showMessage(tr("Regular expression search timed out. Simplify the pattern."), 5000);
+    else if (hit.isNull())
         statusBar()->showMessage(tr("No match (or invalid regular expression)"), 4000);
     else
         v->setCursor(hit);
@@ -212,11 +236,17 @@ void MainWindow::replace(bool all) {
             QTextCursor start(v->model->text());
             start.setPosition(c.selectionStart());
             QTextDocument::FindFlags wordFlags = QTextDocument::FindWholeWords;
-            if (matchCase->isChecked()) wordFlags |= QTextDocument::FindCaseSensitively;
-            QRegularExpression expression(regex->isChecked() ? findText->text() : QRegularExpression::escape(findText->text()),
-                matchCase->isChecked() ? QRegularExpression::NoPatternOption : QRegularExpression::CaseInsensitiveOption);
-            const auto hit = v->model->text()->find(expression, start, wordFlags);
-            matches = !hit.isNull() && hit.selectionStart() == c.selectionStart() && hit.selectionEnd() == c.selectionEnd();
+            if (matchCase->isChecked())
+                wordFlags |= QTextDocument::FindCaseSensitively;
+            QRegularExpression expression(
+                regex->isChecked() ? findText->text() : QRegularExpression::escape(findText->text()),
+                matchCase->isChecked() ? QRegularExpression::NoPatternOption
+                                       : QRegularExpression::CaseInsensitiveOption);
+            bool timedOut = false;
+            const auto hit =
+                findWithBudget(v->model->text(), expression, start, wordFlags, kRegexBudgetMs, &timedOut);
+            matches = !timedOut && !hit.isNull() && hit.selectionStart() == c.selectionStart() &&
+                      hit.selectionEnd() == c.selectionEnd();
         }
         if (c.hasSelection() && matches) {
             c.insertText(replaceText->text());
@@ -236,11 +266,18 @@ void MainWindow::replace(bool all) {
                                                   : QRegularExpression::CaseInsensitiveOption);
     if (!exp.isValid())
         return;
+    QElapsedTimer budget;
+    budget.start();
     QTextCursor transaction(v->model->text());
     transaction.beginEditBlock();
     QTextCursor c(v->model->text());
     int count = 0;
+    bool timedOut = false;
     while (true) {
+        if (regex->isChecked() && budget.elapsed() > kRegexBudgetMs) {
+            timedOut = true;
+            break;
+        }
         auto hit = v->model->text()->find(exp, c, flags);
         if (hit.isNull())
             break;
@@ -255,7 +292,13 @@ void MainWindow::replace(bool all) {
         ++count;
     }
     transaction.endEditBlock();
-    statusBar()->showMessage(tr("Replaced %1 matches; replacement is literal text.").arg(count), 4000);
+    if (timedOut)
+        statusBar()->showMessage(
+            tr("Replaced %1 matches before the regular-expression time limit; replacement is literal text.")
+                .arg(count),
+            6000);
+    else
+        statusBar()->showMessage(tr("Replaced %1 matches; replacement is literal text.").arg(count), 4000);
 }
 void MainWindow::exportPdf() {
     if (!current())

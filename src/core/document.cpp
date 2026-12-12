@@ -1,4 +1,5 @@
 #include "document.h"
+#include "textdecode.h"
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
@@ -6,10 +7,51 @@
 #include <QPlainTextDocumentLayout>
 #include <QSaveFile>
 #include <QStringConverter>
+#ifdef Q_OS_UNIX
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 static QByteArray digest(const QByteArray &bytes) {
     return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
 }
+
+static bool openRegularFile(QFile *file, const QString &path, QString *error) {
+#ifdef Q_OS_UNIX
+    // Non-blocking open + fstat closes the TOCTOU window where a regular file is swapped for a FIFO.
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        QFile probe(path);
+        probe.open(QIODevice::ReadOnly);
+        *error = probe.errorString();
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        *error = QObject::tr("Only regular files can be opened as text; pipes and devices are not supported.");
+        return false;
+    }
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags >= 0)
+        ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+    if (!file->open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        *error = file->errorString();
+        return false;
+    }
+    return true;
+#else
+    file->setFileName(path);
+    if (!file->open(QIODevice::ReadOnly)) {
+        *error = file->errorString();
+        return false;
+    }
+    return true;
+#endif
+}
+
 Document::Document(Mode mode, QObject *parent)
     : QObject(parent), m_text(new SafeDocument(this)), m_mode(mode) {
     if (mode != Mode::Html)
@@ -38,11 +80,9 @@ FileData Document::read(const QString &path) {
         d.error = tr("Only regular files can be opened as text; pipes and devices are not supported.");
         return d;
     }
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        d.error = f.errorString();
+    QFile f;
+    if (!openRegularFile(&f, path, &d.error))
         return d;
-    }
     if (f.size() > 8 * 1024 * 1024) {
         d.error = tr("Files above 8 MiB need the planned large-file viewer. This file has not been opened.");
         return d;
@@ -57,35 +97,13 @@ FileData Document::read(const QString &path) {
         return d;
     }
     d.digest = digest(bytes);
-    QStringConverter::Encoding codec = QStringConverter::Utf8;
-    if (bytes.startsWith("\xEF\xBB\xBF")) {
-        d.encoding = "UTF-8 BOM";
-        bytes.remove(0, 3);
-    } else if (bytes.startsWith("\xFF\xFE")) {
-        codec = QStringConverter::Utf16LE;
-        d.encoding = "UTF-16 LE";
-        bytes.remove(0, 2);
-    } else if (bytes.startsWith("\xFE\xFF")) {
-        codec = QStringConverter::Utf16BE;
-        d.encoding = "UTF-16 BE";
-        bytes.remove(0, 2);
-    } else if (bytes.contains(char(0))) {
-        d.error = tr("Binary or BOM-less UTF-16 file; opening was refused.");
+    const auto decoded = decodeTextBytes(bytes);
+    if (!decoded.error.isEmpty()) {
+        d.error = decoded.error;
         return d;
     }
-    if ((codec != QStringConverter::Utf8 && bytes.size() % 2 != 0) ||
-        (codec == QStringConverter::Utf8 && !bytes.isValidUtf8())) {
-        d.error = tr("Truncated or invalid text encoding.");
-        return d;
-    }
-    QStringDecoder decoder(codec,
-                           QStringConverter::Flag::Stateless | QStringConverter::Flag::ConvertInitialBom);
-    d.text = decoder(bytes);
-    if (decoder.hasError() || (d.text.contains(QChar(0)) || d.text.contains(QChar::ParagraphSeparator))) {
-        d.error = tr("Invalid encoding, NUL, or unsupported U+2029 paragraph separator. Expected UTF-8 or "
-                     "BOM-tagged UTF-16.");
-        return d;
-    }
+    d.encoding = decoded.encoding;
+    d.text = decoded.text;
     auto crlf = d.text.count("\r\n"), lf = d.text.count('\n') - crlf, cr = d.text.count('\r') - crlf;
     d.mixed = (int(crlf > 0) + int(lf > 0) + int(cr > 0)) > 1;
     d.newline = crlf > lf && crlf >= cr ? "CRLF" : cr > lf ? "CR" : "LF";
@@ -101,6 +119,7 @@ void Document::apply(const FileData &d) {
     m_savedNewline = m_newline;
     m_mixed = d.mixed;
     m_foreignHtml = m_mode == Mode::Html && !d.text.trimmed().isEmpty() && !d.text.contains("qrichtext");
+    m_recoveryDirty = false;
     if (m_mode == Mode::Html)
         m_text->setHtml(d.text);
     else
@@ -119,8 +138,9 @@ bool Document::changedOnDisk() const {
         return false;
     if (!QFileInfo(m_path).isFile())
         return true;
-    QFile f(m_path);
-    if (!f.open(QIODevice::ReadOnly) || f.size() > 8 * 1024 * 1024)
+    QFile f;
+    QString error;
+    if (!openRegularFile(&f, m_path, &error) || f.size() > 8 * 1024 * 1024)
         return true;
     const auto bytes = f.read(8 * 1024 * 1024 + 1);
     return f.error() != QFileDevice::NoError || digest(bytes) != m_digest;
@@ -166,7 +186,8 @@ bool Document::save(const QString &destination, QString *error) {
         bytes += utf8Bytes;
     }
     if (bytes.size() > 8 * 1024 * 1024) {
-        *error = tr("The encoded document exceeds the 8 MiB opening limit. Reduce its size or save it using another editor.");
+        *error = tr("The encoded document exceeds the 8 MiB opening limit. Reduce its size or save it using "
+                    "another editor.");
         return false;
     }
     QSaveFile f(absolute);
@@ -197,6 +218,7 @@ bool Document::save(const QString &destination, QString *error) {
     m_digest = digest(bytes);
     m_mixed = false;
     m_foreignHtml = false;
+    m_recoveryDirty = false;
     m_savedNewline = m_newline;
     m_text->setModified(false);
     emit metadataChanged();
@@ -219,6 +241,7 @@ void Document::restore(const QJsonObject &o) {
         m_text->setHtml(o["text"].toString());
     else
         m_text->setPlainText(o["text"].toString());
+    m_recoveryDirty = true;
     m_text->setModified(true);
     emit metadataChanged();
 }

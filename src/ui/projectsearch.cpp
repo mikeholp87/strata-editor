@@ -1,9 +1,9 @@
 #include "projectsearch.h"
+#include "core/textdecode.h"
 #include <QDirIterator>
 #include <QFile>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QStringConverter>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtConcurrent>
@@ -60,6 +60,7 @@ void ProjectSearch::setRoot(const QString &path) {
 ProjectSearch::~ProjectSearch() {
     if (cancellation)
         *cancellation = true;
+    // Cancel is checked between chunked reads so this returns promptly after cancel.
     watcher.waitForFinished();
 }
 QList<SearchHit> ProjectSearch::search(const QString &root, const QString &query,
@@ -84,27 +85,22 @@ QList<SearchHit> ProjectSearch::search(const QString &root, const QString &query
             QFile f(path);
             if (!f.open(QIODevice::ReadOnly) || f.size() > 2 * 1024 * 1024)
                 continue;
-            auto bytes = f.read(2 * 1024 * 1024 + 1);
-            if (f.error() != QFileDevice::NoError || bytes.size() > 2 * 1024 * 1024)
-                continue;
-            QString text;
-            if (bytes.startsWith("\xff\xfe") || bytes.startsWith("\xfe\xff")) {
-                const bool le = bytes.startsWith("\xff\xfe");
-                bytes.remove(0, 2);
-                if (bytes.size() % 2)
-                    continue;
-                QStringDecoder decoder(le ? QStringConverter::Utf16LE : QStringConverter::Utf16BE,
-                                       QStringConverter::Flag::Stateless |
-                                           QStringConverter::Flag::ConvertInitialBom);
-                text = decoder(bytes);
-                if (decoder.hasError() || text.contains(QChar(0)))
-                    continue;
-            } else {
-                if (bytes.contains(char(0)) || !bytes.isValidUtf8())
-                    continue;
-                text = QString::fromUtf8(bytes);
+            QByteArray bytes;
+            bytes.reserve(int(qMin(f.size(), qsizetype(2 * 1024 * 1024 + 1))));
+            while (bytes.size() <= 2 * 1024 * 1024 && !*cancel) {
+                const auto chunk = f.read(64 * 1024);
+                if (chunk.isEmpty())
+                    break;
+                bytes.append(chunk);
+                if (f.error() != QFileDevice::NoError)
+                    break;
             }
-            const auto lines = text.split('\n');
+            if (*cancel || f.error() != QFileDevice::NoError || bytes.size() > 2 * 1024 * 1024)
+                continue;
+            const auto decoded = decodeTextBytes(bytes);
+            if (!decoded.error.isEmpty())
+                continue;
+            const auto lines = decoded.text.split('\n');
             for (int i = 0; i < lines.size() && hits.size() < 1000 && !*cancel; ++i)
                 if (lines[i].contains(query, Qt::CaseInsensitive))
                     hits.append({path, lines[i].left(500), i + 1});

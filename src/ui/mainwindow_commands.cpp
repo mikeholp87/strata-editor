@@ -1,3 +1,4 @@
+#include "core/markdown.h"
 #include "core/persistence.h"
 #include "documentview.h"
 #include "editor/codeeditor.h"
@@ -83,7 +84,7 @@ void MainWindow::buildCommands() {
             QPointer<Document> document = current()->model;
             SafeDocument rendered;
             if (document->mode() == Document::Mode::Markdown)
-                rendered.setMarkdown(document->sourceText(), QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);
+                Markdown::renderSafe(&rendered, document->sourceText());
             QPrinter p;
             QPrintDialog dialog(&p, this);
             if (dialog.exec() == QDialog::Accepted && document)
@@ -98,7 +99,7 @@ void MainWindow::buildCommands() {
             QPointer<Document> document = current()->model;
             SafeDocument rendered;
             if (document->mode() == Document::Mode::Markdown)
-                rendered.setMarkdown(document->sourceText(), QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);
+                Markdown::renderSafe(&rendered, document->sourceText());
             QPrinter p;
             QPrintPreviewDialog dialog(&p, this);
             connect(&dialog, &QPrintPreviewDialog::paintRequested, this, [document, &rendered](QPrinter *printer) {

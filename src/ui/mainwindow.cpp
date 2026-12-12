@@ -241,12 +241,24 @@ DocumentView *MainWindow::attach(Document *doc) {
     stats->setSingleShot(true);
     stats->setInterval(300);
     auto countWords = [this, doc] {
-        auto text = doc->text()->toPlainText();
-        doc->setProperty("words", text.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts).size());
+        const QString text =
+            doc->mode() == Document::Mode::Html ? doc->text()->toPlainText() : doc->sourceText();
+        int words = 0;
+        bool inWord = false;
+        for (QChar ch : text) {
+            if (ch.isSpace())
+                inWord = false;
+            else if (!inWord) {
+                inWord = true;
+                ++words;
+            }
+        }
+        doc->setProperty("words", words);
         updateUi();
     };
     connect(doc->text(), &QTextDocument::contentsChanged, stats, qOverload<>(&QTimer::start));
     connect(stats, &QTimer::timeout, view, countWords);
+    stats->setInterval(doc->text()->characterCount() > 200000 ? 750 : 300);
     stats->start();
     connect(doc, &Document::metadataChanged, view, [view, syntax, doc] {
         auto language = doc->mode() == Document::Mode::Markdown ? QString("Markdown")
@@ -368,12 +380,16 @@ bool MainWindow::saveView(DocumentView *v, bool saveAs) {
         if (box.clickedButton() != overwrite)
             return false;
     }
+    const QString previousPath = d->path();
     QString error;
     if (!d->save(path, &error)) {
         QMessageBox::warning(this, tr("Save failed"), error);
         return false;
     }
-    watcher.addPath(d->path());
+    if (!previousPath.isEmpty() && previousPath != d->path())
+        watcher.removePath(previousPath);
+    if (!d->path().isEmpty())
+        watcher.addPath(d->path());
     v->setExternalChange(false);
     recoverySnapshot();
     updateUi();
@@ -548,17 +564,18 @@ void MainWindow::reloadCurrent() {
 }
 void MainWindow::closeEvent(QCloseEvent *event) {
     if (git->isBusy()) {
-        gitDock->show();
-        statusBar()->showMessage(
-            tr("Git is running. Wait for it to finish or cancel the read-only command."), 10000);
-        event->ignore();
-        return;
+        statusBar()->showMessage(tr("Stopping Git so the application can quit…"), 4000);
+        git->stopForShutdown();
+        if (git->isBusy()) {
+            gitDock->show();
+            statusBar()->showMessage(tr("Git is still running. Try quitting again in a moment."), 8000);
+            event->ignore();
+            return;
+        }
     }
-    if (!loading.isEmpty()) {
-        statusBar()->showMessage(tr("Please wait for files to finish opening."), 4000);
-        event->ignore();
-        return;
-    }
+    // Abandon in-flight opens; finished handlers no-op once shuttingDown is set.
+    if (!loading.isEmpty())
+        statusBar()->showMessage(tr("Cancelling in-progress file opens…"), 3000);
     for (int i = 0; i < tabs->count(); ++i)
         if (!canClose(qobject_cast<DocumentView *>(tabs->widget(i)))) {
             event->ignore();

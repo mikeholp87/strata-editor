@@ -1,4 +1,5 @@
 #include "export.h"
+#include "markdown.h"
 #include <QFileInfo>
 #include <QPrinter>
 #include <QSaveFile>
@@ -10,9 +11,7 @@ bool writeExport(const Document &document, const QString &path, bool pdf, QStrin
     }
     SafeDocument rendered;
     if (document.mode() == Document::Mode::Markdown)
-        rendered.setMarkdown(document.sourceText(),
-                             QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) |
-                                 QTextDocument::MarkdownNoHTML);
+        Markdown::renderSafe(&rendered, document.sourceText());
     else if (document.mode() == Document::Mode::Html)
         rendered.setHtml(document.text()->toHtml());
     else

@@ -17,9 +17,11 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTextCursor>
 #include <QTextEdit>
 #include <QTimer>
 #include <QtTest>
+#include <atomic>
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
 #endif
@@ -378,6 +380,41 @@ class AuditTests : public QObject {
         QCOMPARE(tabs->count(), count);
         model->setNewline("CRLF");
         QVERIFY(!model->isModified());
+    }
+    void recoveryDirtySurvivesUndoAndClearModified() {
+        Document document;
+        document.restore({{"path", ""},
+                          {"text", "recovered\n"},
+                          {"newline", "LF"},
+                          {"encoding", "UTF-8"},
+                          {"digest", ""}});
+        QVERIFY(document.isModified());
+        QTextCursor cursor(document.text());
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertText("x");
+        document.text()->undo();
+        QCOMPARE(document.sourceText(), QString("recovered\n"));
+        QVERIFY2(document.isModified(), "undo must not drop recovery dirty state");
+        document.text()->setModified(false);
+        QVERIFY2(document.isModified(), "Qt clear-modified must not drop recovery dirty state");
+        QTemporaryDir dir;
+        QString error;
+        QVERIFY(document.save(dir.filePath("recovered.txt"), &error));
+        QVERIFY(!document.isModified());
+    }
+    void projectSearchHonoursCancelDuringRead() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("big.txt");
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(QByteArray(512 * 1024, 'a')) > 0);
+            QVERIFY(file.write("\nneedle\n"));
+        }
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+        *cancel = true;
+        const auto hits = ProjectSearch::search(dir.path(), "needle", cancel);
+        QCOMPARE(hits.size(), 0);
     }
 };
 QTEST_MAIN(AuditTests)

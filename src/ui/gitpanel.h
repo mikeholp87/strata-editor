@@ -14,6 +14,8 @@ class GitPanel : public QWidget {
     void refresh();
     bool isBusy() const;
     void cancel();
+    // Terminate then kill a hung Git process so the application can quit.
+    void stopForShutdown();
 
   private:
     QProcess process;

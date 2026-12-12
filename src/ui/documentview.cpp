@@ -1,4 +1,5 @@
 #include "documentview.h"
+#include "core/markdown.h"
 #include "editor/codeeditor.h"
 #include <QAction>
 #include <QApplication>
@@ -125,9 +126,7 @@ void DocumentView::updatePreview() {
     if (previewTimer)
         previewTimer->stop();
     int pos = preview->verticalScrollBar()->value();
-    preview->document()->setMarkdown(model->sourceText(),
-                                     QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) |
-                                         QTextDocument::MarkdownNoHTML);
+    Markdown::renderSafe(preview->document(), model->sourceText());
     for (auto block = preview->document()->begin(); block.isValid(); block = block.next()) {
         QTextCursor c(block);
         auto format = block.blockFormat();

@@ -78,6 +78,7 @@ GitPanel::GitPanel(QWidget *p) : QWidget(p) {
             });
 }
 GitPanel::~GitPanel() {
+    stopForShutdown();
     disconnect(&process, nullptr, this, nullptr);
 }
 void GitPanel::refresh() {
@@ -118,6 +119,20 @@ void GitPanel::cancel() {
     if (process.state() == QProcess::Running) {
         process.terminate();
         killTimer.start();
+    }
+}
+void GitPanel::stopForShutdown() {
+    if (!isBusy())
+        return;
+    cancelPending = true;
+    cancelButton->setEnabled(false);
+    killTimer.stop();
+    if (process.state() != QProcess::NotRunning) {
+        process.terminate();
+        if (!process.waitForFinished(1000)) {
+            process.kill();
+            process.waitForFinished(1000);
+        }
     }
 }
 void GitPanel::receive(QProcess::ProcessChannel channel, QStringDecoder &decoder) {

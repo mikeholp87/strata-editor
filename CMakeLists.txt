@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent PrintSupport)
 add_library(strata STATIC
- src/core/document.cpp src/core/recovery.cpp src/core/persistence.cpp src/core/export.cpp src/core/shortcuts.cpp src/core/instancebridge.cpp
+ src/core/document.cpp src/core/textdecode.cpp src/core/recovery.cpp src/core/persistence.cpp src/core/export.cpp src/core/shortcuts.cpp src/core/instancebridge.cpp
  src/editor/codeeditor.cpp src/editor/codeeditor_markdown.cpp src/editor/completion.cpp src/editor/highlighter.cpp
  src/ui/documentview.cpp src/ui/mainwindow.cpp src/ui/projectsearch.cpp src/ui/gitpanel.cpp
  src/ui/mainwindow_commands.cpp src/ui/mainwindow_writing.cpp

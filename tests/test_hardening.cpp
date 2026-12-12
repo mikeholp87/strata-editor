@@ -310,7 +310,7 @@ class HardeningTests : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(!panel.isBusy(), 3000);
         qputenv("PATH", previous);
     }
-    void closingWaitsForGit() {
+    void closingForceStopsBusyGit() {
         QTemporaryDir dir;
         installFake(dir.path());
         auto previous = qgetenv("PATH");
@@ -321,11 +321,30 @@ class HardeningTests : public QObject {
         panel->root = dir.path();
         panel->refresh();
         QTRY_VERIFY(panel->isBusy());
-        QVERIFY(!window.close());
-        panel->cancel();
-        QTRY_VERIFY_WITH_TIMEOUT(!panel->isBusy(), 3000);
         QVERIFY(window.close());
+        QVERIFY(!panel->isBusy());
         qputenv("PATH", previous);
+    }
+    void stopForShutdownKillsMutatingGit() {
+        QTemporaryDir dir;
+        installFake(dir.path());
+        qputenv("PATH", QFile::encodeName(dir.path()) + QDir::listSeparator().toLatin1() + originalPath);
+        writeMode(dir.path(), "wait");
+        GitPanel panel;
+        panel.root = dir.path();
+        QTimer::singleShot(0, [] {
+            for (auto widget : QApplication::topLevelWidgets())
+                if (auto dialog = qobject_cast<QInputDialog *>(widget)) {
+                    dialog->setTextValue("file.txt");
+                    dialog->accept();
+                }
+        });
+        for (auto button : panel.findChildren<QPushButton *>())
+            if (button->text().startsWith("Stage file"))
+                button->click();
+        QVERIFY(panel.isBusy());
+        panel.stopForShutdown();
+        QVERIFY(!panel.isBusy());
     }
 };
 QTEST_MAIN(HardeningTests)
